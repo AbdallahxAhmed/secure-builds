@@ -20,6 +20,12 @@ on:
 
 permissions: {}
 
+env:
+  # entinyGram/engine commit audited for the external-engine bridge. The plugins
+  # build fails if upstream's workflow pins a different commit, so new engine
+  # code always requires review and a deliberate update here.
+  ENTINY_ENGINE_REF: 7aad5b7fc2290ea49b997efa772f50aae5b12ab9
+
 concurrency:
   group: entinygram
   cancel-in-progress: false
@@ -189,12 +195,37 @@ jobs:
           large-packages: false
           swap-storage: true
 
+      # free-disk-space disables swap; the wallet/Rust + Gradle build needs it.
+      - name: Add swap
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo fallocate -l 10G /inu-swapfile
+          sudo chmod 600 /inu-swapfile
+          sudo mkswap /inu-swapfile
+          sudo swapon /inu-swapfile
+          free -h
+
       - name: Checkout EntinyGram
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: Entaytion/EntinyGram
           ref: ${{ needs.check.outputs.new_ref }}
           fetch-depth: 0
+          persist-credentials: false
+
+      - name: Resolve EntinyGram commit
+        id: source
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha=$(git rev-parse HEAD)
+          if [[ ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Unexpected EntinyGram checkout commit: $sha"
+            exit 1
+          fi
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "EntinyGram commit: $sha"
 
       - name: Checkout secure-builds scripts
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -226,6 +257,17 @@ jobs:
           set -euo pipefail
           bun install --frozen-lockfile
 
+      - name: Cache project tools
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: |
+            ~/.cargo/registry
+            tools/entiny/target
+          key: ${{ runner.os }}-entiny-${{ hashFiles('tools/entiny/Cargo.lock') }}-${{ hashFiles('tools/entiny/src/**') }}
+          restore-keys: |
+            ${{ runner.os }}-entiny-${{ hashFiles('tools/entiny/Cargo.lock') }}-
+            ${{ runner.os }}-entiny-
+
       - uses: actions/setup-java@de7274f081f381c8f8158605e0321c36c376e2e6 # v6
         with:
           distribution: temurin
@@ -244,6 +286,55 @@ jobs:
           verbose: 2
           save: true
 
+      - name: Verify upstream engine pin
+        if: ${{ matrix.flavour == 'plugins' }}
+        env:
+          ENGINE_REF: ${{ env.ENTINY_ENGINE_REF }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          upstream_ref=$(python3 - <<'PY'
+          import pathlib, re
+          workflow = pathlib.Path(".github/workflows/apk.yml")
+          if not workflow.is_file():
+              raise SystemExit("upstream has no .github/workflows/apk.yml")
+          match = re.search(
+              r"repository:\s*entinyGram/engine\s*\n\s*ref:\s*([0-9a-f]{40})\b",
+              workflow.read_text(encoding="utf-8"),
+          )
+          if not match:
+              raise SystemExit("upstream apk.yml has no pinned entinyGram/engine ref")
+          print(match.group(1))
+          PY
+          )
+          if [ "$upstream_ref" != "$ENGINE_REF" ]; then
+            echo "::error::Upstream pins entinyGram/engine $upstream_ref but this workflow is audited against $ENGINE_REF; review the engine change and update ENTINY_ENGINE_REF"
+            exit 1
+          fi
+          echo "Engine pin verified: $ENGINE_REF"
+
+      - name: Checkout engine bridge
+        if: ${{ matrix.flavour == 'plugins' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          repository: entinyGram/engine
+          ref: ${{ env.ENTINY_ENGINE_REF }}
+          path: engine
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /bridge/
+            /scanner/host/
+            /inugram/types/grants.json
+            /inugram/types/package.json
+            /exteragram/lib/
+            /exteragram/manifest/
+            /exteragram/overlay/strings/
+            /exteragram/overlay/res/drawable/inu_engine_*.xml
+            /exteragram/overlay/engine/java/de/robv/android/xposed/
+            /exteragram/overlay/src/fork/helpers/plugins/PythonEngineBridge.kt
+            /exteragram/overlay/src/fork/ui/settings/PythonGrantRow.kt
+
       - name: Set up worktree
         env:
           FLAVOUR: ${{ matrix.flavour }}
@@ -251,9 +342,12 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$FLAVOUR" = "plugins" ]; then
-            bun run setup -- --ci
+            cargo entiny setup --ci
+            node engine/bridge/trust.mjs
+            python3 -B engine/bridge/check_inugram_boundary.py
+            bun engine/bridge/prepare-host.ts --apply --fetch
           else
-            bun run setup -- --ci --pluginless
+            cargo entiny setup --ci --pluginless
           fi
 
       - name: Configure google-services.json
@@ -281,12 +375,12 @@ jobs:
             --output "$worktree_dir/TMessagesProj/google-services.json" \
             --output "$worktree_dir/TMessagesProj_App/google-services.json"
 
-      # Replaces upstream's `bun run tsx scripts/ci/version.ts`, which depends on repository
-      # variables (such as INU_DAY_STATE and LAST_RELEASE_SHA) and upstream-specific counter
-      # state not needed for autonomous, deterministic rebuilds.
-      # Upstream tags encode the release date and same-day counter (v13.1.1-202611020 =
-      # 2026-11-02, slot 0). Derive the versionCode the same way upstream's version.ts does
-      # (YYYYMMDD * 100 + counter * 10) so our builds always upgrade cleanly, in order.
+      # Replaces upstream's `cargo entiny release-version`, which depends on repository
+      # variables (such as INU_DAY_STATE and INU_TRACK_STATE) and upstream-specific
+      # counter state not needed for autonomous, deterministic rebuilds.
+      # Upstream versionCode is YYYYMMDD * 100 + slot * 10 so builds upgrade cleanly:
+      # - legacy tags embed date + slot: v13.1.1-202611020 (2026-11-02, slot 0)
+      # - new tags use the commit's UTC date + release number: v13.4.6-release.2
       - name: Compute version code
         id: info
         env:
@@ -294,15 +388,24 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          if [[ ! "$NEW_REF" =~ ^v[0-9.]+-([0-9]{8})([0-9])$ ]]; then
-            echo "::error::Cannot derive a versionCode from tag '$NEW_REF' (expected v<name>-YYYYMMDDN)"
+          if [[ "$NEW_REF" =~ ^v[0-9.]+-([0-9]{8})([0-9])$ ]]; then
+            day=${BASH_REMATCH[1]}
+            slot=${BASH_REMATCH[2]}
+          elif [[ "$NEW_REF" =~ ^v[0-9.]+-release\.([0-9]+)$ ]]; then
+            slot=${BASH_REMATCH[1]}
+            if (( 10#$slot > 9 )); then
+              echo "::error::Release slot $slot exceeds the single-digit versionCode slot"
+              exit 1
+            fi
+            ts=$(git show -s --format=%ct HEAD)
+            day=$(date -u -d "@$ts" +%Y%m%d)
+          else
+            echo "::error::Cannot derive a versionCode from tag '$NEW_REF' (expected v<name>-YYYYMMDDN or v<name>-release.N)"
             exit 1
           fi
-          day=${BASH_REMATCH[1]}
-          slot=${BASH_REMATCH[2]}
-          ver_code=$(( 10#$day * 100 + slot * 10 ))
+          ver_code=$(( 10#$day * 100 + 10#$slot * 10 ))
           echo "ver-code=$ver_code" >> "$GITHUB_OUTPUT"
-          echo "versionCode: $ver_code"
+          echo "versionCode: $ver_code (day $day, slot $slot)"
 
       - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5
         with:
@@ -319,8 +422,8 @@ jobs:
       - uses: android-actions/setup-android@be39fa834029ff78f1a44aa3bb0819b8fc2bd8fd # v4
         with:
           packages: >-
-            platforms;android-35
-            build-tools;35.0.0
+            platforms;android-36
+            build-tools;36.0.0
             cmake;3.31.6
             ndk;27.2.12479018
 
@@ -334,53 +437,20 @@ jobs:
           echo 'org.gradle.jvmargs=-Xmx8192m -Dfile.encoding=UTF-8 -XX:+UseParallelGC' >> ~/.gradle/gradle.properties
           echo 'android.native.buildOutput=verbose'                                   >> ~/.gradle/gradle.properties
 
-      - name: Install libclang
-        if: ${{ matrix.flavour == 'plugins' }}
-        timeout-minutes: 10
+      # wallet-engine builds from source in every variant; run inside gram-wallet so the
+      # Android targets land on the toolchain its rust-toolchain.toml pins.
+      - name: Install wallet engine Rust targets
         env:
-          DEBIAN_FRONTEND: noninteractive
+          FLAVOUR: ${{ matrix.flavour }}
         shell: bash
         run: |
           set -euo pipefail
-          sudo sed -i -E 's|^URIs: mirror\+file:/etc/apt/apt-mirrors.txt|URIs: http://archive.ubuntu.com/ubuntu/|' /etc/apt/sources.list.d/ubuntu.sources 2>/dev/null || true
-          sudo sed -i 's|azure.archive.ubuntu.com|archive.ubuntu.com|' /etc/apt/sources.list 2>/dev/null || true
-          APT_OPTS=(-o Acquire::Retries=3 -o Acquire::http::Timeout=20)
-          ok=0
-          for i in 1 2 3; do
-            if sudo -E timeout 120 apt-get "${APT_OPTS[@]}" update -qq && sudo -E timeout 180 apt-get "${APT_OPTS[@]}" install -y --no-install-recommends libclang-dev; then
-              ok=1
-              break
-            fi
-            echo "apt attempt $i failed"
-            sleep 5
-          done
-          if [ "$ok" != 1 ]; then
-            echo "apt failed, falling back to the pip libclang wheel"
-            python3 -m pip install --user --break-system-packages libclang
-            echo "LIBCLANG_PATH=$(python3 -c 'import clang, os; print(os.path.join(os.path.dirname(clang.__file__), "native"))')" >> "$GITHUB_ENV"
+          worktree_dir="worktree-pluginless"
+          if [ "$FLAVOUR" = "plugins" ]; then
+            worktree_dir="worktree"
           fi
-
-      - name: Cache cargo
-        if: ${{ matrix.flavour == 'plugins' }}
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            ~/.cargo/bin/cargo-ndk
-            src/native/target
-          key: ${{ runner.os }}-cargo-${{ matrix.flavour }}-${{ hashFiles('src/native/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-${{ matrix.flavour }}-
-            ${{ runner.os }}-cargo-
-
-      - name: Install Android Rust toolchain
-        if: ${{ matrix.flavour == 'plugins' }}
-        shell: bash
-        run: |
-          set -euo pipefail
+          cd "$worktree_dir/TMessagesProj/jni/gram-wallet"
           rustup target add aarch64-linux-android armv7-linux-androideabi
-          cargo install cargo-ndk --version 4.1.2 --locked --force
 
       - name: Reset ccache stats
         shell: bash
@@ -390,7 +460,8 @@ jobs:
 
       - name: Build ${{ matrix.flavour }} (arm64)
         env:
-          COMMIT_ID: ${{ needs.check.outputs.new_ref }}
+          COMMIT_ID: ${{ steps.source.outputs.sha }}
+          HOST_BUILD: ${{ steps.source.outputs.sha }}
           INU_BUILD: ${{ steps.info.outputs.ver-code }}
           INU_BUILD_TYPE: release
           ABI_FILTERS: arm64-v8a
@@ -407,13 +478,22 @@ jobs:
           export CCACHE_BASEDIR="$GITHUB_WORKSPACE/$worktree_dir"
 
           cd "$worktree_dir"
-          ./gradlew --no-daemon :TMessagesProj_App:assembleRelease
-          mkdir -p "$GITHUB_WORKSPACE/out"
-          apk_path=$(find TMessagesProj_App/build/outputs/apk/release -name "*.apk" | head -n 1)
-          if [ -z "$apk_path" ]; then
-            echo "::error::No release APK found in TMessagesProj_App/build/outputs/apk/release"
+          apk_path="TMessagesProj_App/build/outputs/apk/release/app.apk"
+          if [ "$FLAVOUR" = "plugins" ]; then
+            ENGINE_PUBLIC_KEY=$(tr -d '\r\n' < ../src/engine/public-key.spki)
+            ./gradlew --no-daemon :TMessagesProj_App:assembleRelease \
+              -Pinu.external.engines=true \
+              -Pinu.engine.hostBuild="$HOST_BUILD" \
+              -Pinu.engine.publicKey="$ENGINE_PUBLIC_KEY"
+            python3 -B ../engine/bridge/check_host_apk.py "$apk_path"
+          else
+            ./gradlew --no-daemon :TMessagesProj_App:assembleRelease
+          fi
+          if [ ! -f "$apk_path" ]; then
+            echo "::error::No release APK found at $worktree_dir/$apk_path"
             exit 1
           fi
+          mkdir -p "$GITHUB_WORKSPACE/out"
           cp "$apk_path" "$GITHUB_WORKSPACE/out/unsigned-${FLAVOUR}.apk"
 
       - name: Show ccache stats
@@ -582,7 +662,7 @@ jobs:
             echo "### Which APK to choose"
             echo "- **\`entinygram-${NEW_REF}-arm64.apk\` (Recommended)**: Standard pluginless release for arm64 devices. Recommended for almost all users."
             if [ -f "release_apks/entinygram-${NEW_REF}-arm64-plugins.apk" ]; then
-              echo "- **\`entinygram-${NEW_REF}-arm64-plugins.apk\`**: Includes plugin engine support. Warning: When plugins are enabled, they run unsigned third-party plugin code with full access to messages and chat data. Plugins are disabled by default."
+              echo "- **\`entinygram-${NEW_REF}-arm64-plugins.apk\`**: Plugin-capable host APK (external-engine profile). Engine binaries are not bundled; engines are downloaded separately from a signed catalog and disabled by default. Warning: When plugins are enabled, they run unsigned third-party plugin code with full access to messages and chat data."
             else
               echo "- The plugins variant failed to build for this version, so only the pluginless APK is published."
             fi

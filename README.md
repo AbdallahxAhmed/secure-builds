@@ -56,7 +56,7 @@ Each release produces two 64-bit ARM (`arm64-v8a`) APKs:
 1. **`entinygram-<ref>-arm64.apk` (Recommended)**:
    The standard pluginless flavour. Recommended for almost all users. It contains no plugin engine and enforces strict Telegram privacy enhancements.
 2. **`entinygram-<ref>-arm64-plugins.apk`**:
-   Includes the QuickJS / LSPlant plugin engine. **Warning**: When plugins are enabled, they run arbitrary, unsigned third-party plugin code with access to chat messages and account context. Plugins are disabled by default.
+   The plugin-capable host APK (external-engine profile). It includes the plugin UI and trusted bridge, but no engine binaries; engines are downloaded separately from a signed catalog and plugins are disabled by default. **Warning**: When plugins are enabled, they run arbitrary, unsigned third-party plugin code with access to chat messages and account context.
 
 ## Hardened Defaults
 
