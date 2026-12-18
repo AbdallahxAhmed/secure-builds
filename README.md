@@ -49,14 +49,12 @@ Whenever upstream publishes an update, a deterministic scanner (`scripts/scan.py
 - **Flagged (`exit 10`)**: Build execution is halted. A GitHub issue titled `<App> <ref> needs review` is opened with the full markdown audit report attached.
 - **Human Approval**: After reviewing the report, a maintainer approves the release by triggering the workflow manually via `workflow_dispatch` with `approve_ref = <exact ref>`.
 
-## EntinyGram APK Flavours
+## EntinyGram APK
 
-Each release produces two 64-bit ARM (`arm64-v8a`) APKs:
+Each release produces one 64-bit ARM (`arm64-v8a`) APK:
 
-1. **`entinygram-<ref>-arm64.apk` (Recommended)**:
-   The standard pluginless flavour. Recommended for almost all users. It contains no plugin engine and enforces strict Telegram privacy enhancements.
-2. **`entinygram-<ref>-arm64-plugins.apk`**:
-   The plugin-capable host APK (external-engine profile). It includes the plugin UI and trusted bridge, but no engine binaries; engines are downloaded separately from a signed catalog and plugins are disabled by default. **Warning**: When plugins are enabled, they run arbitrary, unsigned third-party plugin code with access to chat messages and account context.
+- **`entinygram-<ref>-arm64.apk`**:
+  The external-engine host APK. It includes the plugin UI and trusted bridge, but no engine binaries; engines are downloaded separately from a signed catalog and plugins are disabled by default. **Warning**: When plugins are enabled, they run arbitrary, unsigned third-party plugin code with access to chat messages and account context.
 
 ## Hardened Defaults
 
