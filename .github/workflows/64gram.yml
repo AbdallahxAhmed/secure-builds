@@ -381,7 +381,8 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p package_dir
-          cp out/Release/Telegram package_dir/
+          # Upstream renamed the Linux executable from Telegram to 64Gram.
+          cp out/Release/64Gram package_dir/
           cat << 'EOF' > package_dir/README.txt
           64Gram (unofficial Telegram Desktop for Linux)
           Hardened, audited build by Secure Builds pipeline.
@@ -394,7 +395,7 @@ jobs:
           EOF
 
           TARBALL="64gram-${NEW_REF}-linux-x86_64.tar.gz"
-          tar -czf "$TARBALL" -C package_dir Telegram README.txt
+          tar -czf "$TARBALL" -C package_dir 64Gram README.txt
           sha256sum "$TARBALL" > SHA256SUMS
 
           mkdir -p dist
