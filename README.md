@@ -7,7 +7,6 @@ Automated, independent app rebuilds (Android APKs and Linux desktop binaries) fr
 This repository tracks upstream releases and rebuilds binaries with reproducible toolchains and zero AI or human effort for routine updates:
 
 - **EntinyGram** (upstream: [`Entaytion/EntinyGram`](https://github.com/Entaytion/EntinyGram)): A privacy-focused Telegram Android client built as an StGit patchset on top of official Telegram source code.
-- **XVoard** (upstream: [`ANTI-XV/XVoard`](https://github.com/ANTI-XV/XVoard)): A privacy-centric offline Android keyboard project built with Apktool.
 - **64Gram** (upstream: [`TDesktop-x64/tdesktop`](https://github.com/TDesktop-x64/tdesktop)): An unofficial desktop Telegram client for Linux (x86_64) based on official Telegram Desktop, built with hardened privacy defaults and containerized CentOS build environments.
 
 Routine builds run without upstream secrets, telemetry tokens, or untrusted build infrastructure.
@@ -63,15 +62,13 @@ Builds in this repository enforce hardened configurations at compilation time:
 - **EntinyGram**:
   - **Developer badges disabled**: Custom developer badges and visual flair checks are turned off.
   - **In-app updater disabled**: Background self-updater checks and APK downloads are disabled; updates are handled cleanly via GitHub releases.
-- **XVoard**:
-  - **No Internet Access**: The application contains no `android.permission.INTERNET` permission, ensuring keystroke data cannot leave the device over the network.
 - **64Gram**:
   - **Startup unsigned language pack fetch disabled**: In `Telegram/SourceFiles/storage/localstorage.cpp`, custom language pack fetching from `tdesktop-x64.github.io` is commented out (`CustomLangPack::fetchCustomLangPack`), stopping the client from downloading and applying unsigned UI string packs at launch.
   - **Radio controller endpoint cleared**: In `Telegram/SourceFiles/core/enhanced_settings.cpp`, default `http://localhost:2468` URLs for `radio_controller` are cleared to empty string `""`, ensuring group-call join/leave hashes are never POSTed anywhere.
   - **In-app updater disabled**: Automatic updates via `updates.64gr.am` are disabled (`-D DESKTOP_APP_DISABLE_AUTOUPDATE=ON`); updates are delivered cleanly via audited releases.
   - **Crash reports disabled**: Crash reporting telemetry is turned off (`-D DESKTOP_APP_DISABLE_CRASH_REPORTS=ON`).
 
-## Verifying APK Signatures (EntinyGram & XVoard)
+## Verifying APK Signatures (EntinyGram)
 
 All APKs published by this repository are aligned and signed with a dedicated release key. You can verify the integrity and origin of any downloaded APK using the official Android SDK tool `apksigner`:
 
